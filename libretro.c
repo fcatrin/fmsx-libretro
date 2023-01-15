@@ -241,6 +241,7 @@ void retro_set_environment(retro_environment_t cb)
       { "fmsx_volume_master", "Master Volume; 60|20|40|60|70|80|90|100" },
       { "fmsx_volume_psg",    "PSG Volume; 80|20|40|50|60|70|90|100" },
       { "fmsx_volume_other",  "SCC/FMPAC Volume; 50|20|40|50|60|70|80|90|100" },
+      { "fmsx_allsprites", "Show all sprites; No|Yes" },
       { "fmsx_mapper_type_mode", "MSX Mapper Type Mode; MapperTypeA|MapperTypeB" },
       { "fmsx_multidisk", "MultiDisk support; true|false" },
       { NULL, NULL },
@@ -248,7 +249,7 @@ void retro_set_environment(retro_environment_t cb)
 
     // dynamically add vars for button mappings
 
-#define ORIGINAL_VARS_SIZE 8
+#define ORIGINAL_VARS_SIZE 9
 #define EXTENDED_VARS_SIZE (ORIGINAL_VARS_SIZE + MSX_GAMEPAD_MAP_SIZE*2 + 1)
 
    static struct retro_variable vars_extended[EXTENDED_VARS_SIZE];
@@ -405,6 +406,12 @@ static void check_variables(void)
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
        volume_other = atoi(var.value);
    }
+
+   var.key = "fmsx_allsprites";
+   var.value = NULL;
+
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && strcmp(var.value, "Yes") == 0)
+       Mode |= MSX_ALLSPRITE;
 
    char buffer[256];
    for(int controller = 1; controller <= 2; controller++) {
