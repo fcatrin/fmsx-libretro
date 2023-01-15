@@ -117,6 +117,10 @@ static int disks = 0;
 static int diskInserted = 0;
 static char diskNames[MAX_DISKS][MAX_DISK_FILENAME];
 
+static int volume_master;
+static int volume_psg;
+static int volume_other;
+
 typedef struct
 {
    int retro;
@@ -234,6 +238,9 @@ void retro_set_environment(retro_environment_t cb)
       { "fmsx_mode", "MSX Mode; MSX1|MSX2|MSX2+" },
       { "fmsx_video_mode", "MSX Video Mode; NTSC|PAL" },
       { "fmsx_fmpac", "FM-PAC available; false|true" },
+      { "fmsx_volume_master", "Master Volume; 60|20|40|60|70|80|90|100" },
+      { "fmsx_volume_psg",    "PSG Volume; 80|20|40|50|60|70|90|100" },
+      { "fmsx_volume_other",  "SCC/FMPAC Volume; 50|20|40|50|60|70|80|90|100" },
       { "fmsx_mapper_type_mode", "MSX Mapper Type Mode; MapperTypeA|MapperTypeB" },
       { "fmsx_multidisk", "MultiDisk support; true|false" },
       { NULL, NULL },
@@ -241,7 +248,7 @@ void retro_set_environment(retro_environment_t cb)
 
     // dynamically add vars for button mappings
 
-#define ORIGINAL_VARS_SIZE 5
+#define ORIGINAL_VARS_SIZE 8
 #define EXTENDED_VARS_SIZE (ORIGINAL_VARS_SIZE + MSX_GAMEPAD_MAP_SIZE*2 + 1)
 
    static struct retro_variable vars_extended[EXTENDED_VARS_SIZE];
@@ -376,6 +383,27 @@ static void check_variables(void)
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
    {
 	   FMPACOn = strcmp(var.value, "true") == 0;
+   }
+
+   volume_master = 60;
+   var.key = "fmsx_volume_master";
+   var.value = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
+       volume_master = atoi(var.value);
+   }
+
+   volume_psg = 80;
+   var.key = "fmsx_volume_psg";
+   var.value = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
+       volume_psg = atoi(var.value);
+   }
+
+   volume_other = 50;
+   var.key = "fmsx_volume_other";
+   var.value = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
+       volume_other = atoi(var.value);
    }
 
    char buffer[256];
@@ -528,10 +556,10 @@ bool retro_load_game(const struct retro_game_info *info)
    InitSound(SND_RATE, 0);
 
    int maxChannels = AY8910_CHANNELS + YM2413_CHANNELS;
-   SetChannels(144, (1<<maxChannels)-1);
+   SetChannels(volume_master * 255 / 100, (1<<maxChannels)-1);
 
    // Use same fmpac volume as scc for now, until I get some game for testing
-   SetChannelsVolume(0.8f, 0.5f, 0, AY8910_CHANNELS);
+   SetChannelsVolume(volume_psg / 100.0f, volume_other / 100.0f, 0, AY8910_CHANNELS);
 
    ExitNow = 1;
    StartMSX(Mode,RAMPages,VRAMPages);
