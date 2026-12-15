@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdint.h>
 
 #include "MSX.h"
@@ -116,6 +117,146 @@ static bool multiDisk = false;
 static int disks = 0;
 static int diskInserted = 0;
 static char diskNames[MAX_DISKS][MAX_DISK_FILENAME];
+static bool diskEjected = false;
+
+/* Disk images come from an .m3u playlist, a single .dsk, or the legacy
+ * "dir|disk1|disk2" path (fmsx_multidisk). They are swapped through the
+ * libretro disk control interface or, legacy, retro_load_game_special. */
+
+static bool disk_set_eject_state(bool ejected)
+{
+   if (ejected == diskEjected)
+      return true;
+
+   if (ejected)
+      ChangeDisk(0, NULL);
+   else if (diskInserted < disks && !ChangeDisk(0, diskNames[diskInserted]))
+   {
+      log_cb(RETRO_LOG_ERROR, "Failed to insert disk %s\n", diskNames[diskInserted]);
+      return false;
+   }
+
+   diskEjected = ejected;
+   return true;
+}
+
+static bool disk_get_eject_state(void)
+{
+   return diskEjected;
+}
+
+static unsigned disk_get_image_index(void)
+{
+   return diskInserted;
+}
+
+static bool disk_set_image_index(unsigned index)
+{
+   /* index == disks means "no disk" */
+   if (!diskEjected || index > (unsigned)disks)
+      return false;
+
+   diskInserted = index;
+   return true;
+}
+
+static unsigned disk_get_num_images(void)
+{
+   return disks;
+}
+
+static bool disk_replace_image_index(unsigned index, const struct retro_game_info *info)
+{
+   return false;
+}
+
+static bool disk_add_image_index(void)
+{
+   return false;
+}
+
+static struct retro_disk_control_callback disk_control = {
+   disk_set_eject_state,
+   disk_get_eject_state,
+   disk_get_image_index,
+   disk_set_image_index,
+   disk_get_num_images,
+   disk_replace_image_index,
+   disk_add_image_index,
+};
+
+static bool add_disk(const char *dir, const char *name)
+{
+   if (disks >= MAX_DISKS)
+   {
+      log_cb(RETRO_LOG_ERROR, "Too many disks, %s ignored\n", name);
+      return false;
+   }
+
+   char *diskName = diskNames[disks];
+   if (dir && name[0] != '/')
+      snprintf(diskName, MAX_DISK_FILENAME, "%s/%s", dir, name);
+   else
+      snprintf(diskName, MAX_DISK_FILENAME, "%s", name);
+
+   disks++;
+   log_cb(RETRO_LOG_INFO, "Disk[%d]=%s\n", disks - 1, diskName);
+   return true;
+}
+
+static bool has_extension(const char *path, const char *ext)
+{
+   const char *dot = strrchr(path, '.');
+   return dot && !strcasecmp(dot + 1, ext);
+}
+
+/* One image per line; relative paths are relative to the playlist */
+static void load_m3u(const char *path)
+{
+   char dir[MAX_DISK_FILENAME];
+   char line[MAX_DISK_FILENAME];
+
+   snprintf(dir, sizeof(dir), "%s", path);
+   char *slash = strrchr(dir, '/');
+   if (slash)
+      *slash = '\0';
+   else
+      strcpy(dir, ".");
+
+   FILE *f = fopen(path, "r");
+   if (!f)
+   {
+      log_cb(RETRO_LOG_ERROR, "Cannot open playlist %s\n", path);
+      return;
+   }
+
+   while (fgets(line, sizeof(line), f))
+   {
+      char *start = line;
+      while (*start == ' ' || *start == '\t')
+         start++;
+
+      char *end = start + strlen(start);
+      while (end > start && (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t'))
+         *--end = '\0';
+
+      if (*start && *start != '#')
+         add_disk(dir, start);
+   }
+   fclose(f);
+}
+
+/* Legacy RetroX contract: "dir|disk1|disk2..." */
+static void load_multidisk_path(const char *path)
+{
+   char buffer[MAX_DISK_FILENAME];
+   snprintf(buffer, sizeof(buffer), "%s", path);
+
+   char *dir = strtok(buffer, "|");
+   char *name;
+   while (dir && (name = strtok(NULL, "|")))
+      add_disk(dir, name);
+}
 
 static int volume_master;
 static int volume_psg;
@@ -174,7 +315,7 @@ void retro_get_system_info(struct retro_system_info *info)
    info->library_version = "3.9";
    info->need_fullpath = true;
    info->block_extract = false;
-   info->valid_extensions = "rom|mx1|mx2";
+   info->valid_extensions = "rom|mx1|mx2|dsk|m3u";
 }
 
 void retro_get_system_av_info(struct retro_system_av_info *info)
@@ -271,6 +412,7 @@ void retro_set_environment(retro_environment_t cb)
 
    cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*)ports);
    cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)vars_extended);
+   cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &disk_control);
 }
 
 void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
@@ -494,51 +636,34 @@ bool retro_load_game(const struct retro_game_info *info)
    UPeriod=100;
 
 
-   if (multiDisk) {
-	   char dirName[MAX_DISK_FILENAME];
-	   char path[MAX_DISK_FILENAME];
+   disks = 0;
+   diskInserted = 0;
+   diskEjected = false;
 
-	   strcpy(path, info->path);
-
-	   char *dirPath = strtok(path, "|");
-	   strncpy(dirName, dirPath, MAX_DISK_FILENAME);
-
-	   disks = 0;
-	   for(int i=0; i<MAX_DISKS; i++) {
-		   char *diskPath = strtok(NULL, "|");
-		   if (diskPath == NULL) break;
-
-		   char *diskName = diskNames[i];
-		   strcpy(diskName, dirName);
-		   strcat(diskName, "/");
-		   strcat(diskName, diskPath);
-		   disks++;
-		   log_cb(RETRO_LOG_INFO, "Using disk[%d]=%s\n", disks, diskName);
-	   }
-	   if (disks>0) {
-		   DSKName[0] = diskNames[0];
-		   diskInserted = 0;
-	   } else {
-		   log_cb(RETRO_LOG_INFO, "Invalid multidisk path %s\n", info->path);
-	   }
-   } else {
-	   strcpy(ROMName_buffer[0], info->path);
-	   char *dot = strrchr(ROMName_buffer[0], '.');
-	   if (dot && !strcmp(dot, ".dsk")) {
-		   DSKName[0]=ROMName_buffer[0];
-		   if (log_cb) {
-			   log_cb(RETRO_LOG_INFO, "Using disk %s\n", DSKName[0]);
-			   log_cb(RETRO_LOG_INFO, "Total disks %d\n", disks);
-			   for(int i=0; i<disks; i++) {
-				   log_cb(RETRO_LOG_INFO, "Disk[%d]=%s\n", i, diskNames[i]);
-			   }
-		   }
-	   } else {
-		   ROMName[0]=ROMName_buffer[0];
-			  if (log_cb)
-				 log_cb(RETRO_LOG_INFO, "Using rom %s\n", ROMName[0]);
-	   }
+   if (has_extension(info->path, "m3u"))
+      load_m3u(info->path);
+   else if (multiDisk && strchr(info->path, '|'))
+      load_multidisk_path(info->path);
+   else if (has_extension(info->path, "dsk"))
+      add_disk(NULL, info->path);
+   else
+   {
+      snprintf(ROMName_buffer[0], sizeof(ROMName_buffer[0]), "%s", info->path);
+      ROMName[0] = ROMName_buffer[0];
+      log_cb(RETRO_LOG_INFO, "Using rom %s\n", ROMName[0]);
    }
+
+   if (disks > 0)
+   {
+      DSKName[0] = diskNames[0];
+      log_cb(RETRO_LOG_INFO, "Using disk %s, total disks %d\n", DSKName[0], disks);
+   }
+   else if (has_extension(info->path, "m3u") || (multiDisk && strchr(info->path, '|')))
+   {
+      log_cb(RETRO_LOG_ERROR, "No disks in %s\n", info->path);
+      return false;
+   }
+
 //   SETJOYTYPE(0,1);
 //   ProgDir=".";
 
@@ -637,26 +762,16 @@ unsigned int GetJoystick(void)
 {
    return 1;
 }
+/* Legacy RetroX disk swap: insert the next disk */
 bool retro_load_game_special(unsigned a, const struct retro_game_info *b, size_t c)
 {
-	log_cb(RETRO_LOG_INFO, "retro_load_game_special inserted.1\n");
-	if (!multiDisk) return false;
-	log_cb(RETRO_LOG_INFO, "retro_load_game_special inserted.2\n");
+   if (disks == 0)
+      return false;
 
-	diskInserted++;
-	if (diskInserted >= disks) {
-		diskInserted = 0;
-	}
-	log_cb(RETRO_LOG_INFO, "retro_load_game_special inserted.3\n");
-
-	if (ChangeDisk(0, diskNames[diskInserted])) {
-		log_cb(RETRO_LOG_INFO, "disk inserted %s.\n", diskNames[diskInserted]);
-		return true;
-	} else {
-		log_cb(RETRO_LOG_INFO, "failed to insert disk %s.\n", diskNames[diskInserted]);
-	}
-
-   return false;
+   if (!disk_set_eject_state(true))
+      return false;
+   disk_set_image_index((diskInserted + 1) % disks);
+   return disk_set_eject_state(false);
 }
 
 void retro_unload_game(void)
