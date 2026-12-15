@@ -2364,7 +2364,13 @@ byte ChangeDisk(byte N,const char *FileName)
   if(N>=MAXDRIVES) return(0);
 
   /* Load state when inserting first disk into drive A: */
+#ifdef __LIBRETRO__
+  /* The frontend owns save states. A disk swap ejects first, so this
+     would otherwise look for a stray .sta file on every insert. */
+  NeedState = 0;
+#else
   NeedState = FileName && *FileName && !N && !FDD[N].Data;
+#endif
 
   /* Reset FDC, in case it was running a command */
   Reset1793(&FDC,FDD,WD1793_KEEP);
