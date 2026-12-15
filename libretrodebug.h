@@ -1,6 +1,8 @@
 #ifndef LIBRETRODEBUG_H__
 #define LIBRETRODEBUG_H__
 
+#include <limits.h>
+
 enum retro_log_level
 {
    RETRO_LOG_DEBUG = 0,
